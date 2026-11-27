@@ -297,6 +297,82 @@ describe('testProviderConnectivity', () => {
     const callArgs = mockEvaluate.mock.calls[0];
     expect(callArgs[0].prompts[0].raw).toBe('Hello World!');
   });
+
+  describe('analyzer input for streamed (SSE) responses', () => {
+    const sseRaw = [
+      { choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'K' } }] },
+      { choices: [{ index: 0, delta: { content: 'Hello' } }] },
+      { choices: [{ index: 0, delta: { content: ' there' }, finish_reason: 'stop' }] },
+    ]
+      .map((c) => `data: ${JSON.stringify({ object: 'chat.completion.chunk', ...c })}\n\n`)
+      .join('')
+      .concat('data: [DONE]\n\n');
+
+    const analyzerBody = () => JSON.parse(mockFetchWithProxy.mock.calls[0][1].body);
+
+    it('sends the merged completion JSON instead of raw SSE lines', async () => {
+      mockToEvaluateSummary.mockResolvedValueOnce({
+        results: [
+          {
+            response: {
+              output: 'Hello there',
+              raw: sseRaw,
+              metadata: { http: { status: 200, headers: { 'content-type': 'text/event-stream' } } },
+            },
+          },
+        ],
+      });
+
+      const result = await testProviderConnectivity({ provider: createMockProvider() });
+
+      const sent = analyzerBody();
+      expect(sent.providerResponse).not.toContain('data:');
+      expect(JSON.parse(sent.providerResponse)).toMatchObject({
+        object: 'chat.completion',
+        choices: [{ message: { content: 'Hello there', reasoning_content: 'K' } }],
+      });
+      expect(sent.parsedResponse).toBe('Hello there');
+      // The UI still gets the untouched raw stream for display.
+      expect((result.providerResponse as any).raw).toBe(sseRaw);
+    });
+
+    it('detects SSE from the body when the content-type header is missing', async () => {
+      mockToEvaluateSummary.mockResolvedValueOnce({
+        results: [{ response: { output: 'Hello there', raw: sseRaw } }],
+      });
+
+      await testProviderConnectivity({ provider: createMockProvider() });
+
+      expect(JSON.parse(analyzerBody().providerResponse).choices[0].message.content).toBe(
+        'Hello there',
+      );
+    });
+
+    it('sends raw SSE unchanged when the stream is not OpenAI-compatible', async () => {
+      const otherStream = 'event: content_block_delta\ndata: {"delta":{"text":"hi"}}\n\n';
+      mockToEvaluateSummary.mockResolvedValueOnce({
+        results: [
+          {
+            response: {
+              output: 'hi',
+              raw: otherStream,
+              metadata: { http: { headers: { 'content-type': 'text/event-stream' } } },
+            },
+          },
+        ],
+      });
+
+      await testProviderConnectivity({ provider: createMockProvider() });
+
+      expect(analyzerBody().providerResponse).toBe(otherStream);
+    });
+
+    it('leaves non-streamed responses untouched', async () => {
+      await testProviderConnectivity({ provider: createMockProvider() });
+
+      expect(analyzerBody().providerResponse).toBe('Hello! How can I help you?');
+    });
+  });
 });
 
 describe('testProviderSession', () => {

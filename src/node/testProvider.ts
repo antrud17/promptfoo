@@ -8,6 +8,7 @@ import { neverGenerateRemote } from '../redteam/remoteGeneration';
 import { doRemoteGrading } from '../remoteGrading';
 import { fetchWithProxy } from '../util/fetch/index';
 import { sanitizeObject } from '../util/sanitizer';
+import { isSseResponse, parseSseResponseBody } from '../util/sse';
 import {
   determineEffectiveSessionSource,
   formatConfigBody,
@@ -29,6 +30,25 @@ interface ProviderSessionConfig {
   body?: unknown;
   headers?: Record<string, unknown>;
   sessionParser?: string;
+}
+
+/**
+ * The response body to show the remote analyzer. For streamed (SSE) replies this is the
+ * merged completion JSON that the response transform actually received, not the raw
+ * `data:` lines; otherwise the analyzer judges the transform against the wrong input and
+ * reports a false "changes needed" for transforms like `json.choices[0].message.content`.
+ */
+function getAnalyzerProviderResponse(response: ProviderResponse | undefined): unknown {
+  const raw = response?.raw;
+  if (typeof raw !== 'string') {
+    return raw;
+  }
+  const headers = response?.metadata?.http?.headers as Record<string, string> | undefined;
+  if (!isSseResponse(headers, raw)) {
+    return raw;
+  }
+  const merged = parseSseResponseBody(raw);
+  return merged ? JSON.stringify(merged) : raw;
 }
 
 export interface ProviderTestResult {
@@ -160,7 +180,7 @@ export async function testProviderConnectivity({
         },
         body: JSON.stringify({
           config: provider.config,
-          providerResponse: result.response?.raw,
+          providerResponse: getAnalyzerProviderResponse(result.response),
           parsedResponse: result.response?.output,
           error: result.error,
           headers: result.response?.metadata?.http?.headers,

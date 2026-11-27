@@ -46,6 +46,7 @@ import {
   sanitizeUrl,
   sanitizeUrlEncodedString,
 } from '../util/sanitizer';
+import { isSseResponse, parseSseResponseBody } from '../util/sse';
 import { getNunjucksEngine } from '../util/templates';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
 import {
@@ -759,6 +760,27 @@ export interface HttpProviderConfig extends z.output<typeof HttpProviderConfigSc
   session?: z.output<typeof HttpProviderConfigSchema>['session'];
   /** @deprecated Use transformResponse instead. */
   responseParser?: z.output<typeof HttpProviderConfigSchema>['responseParser'];
+}
+
+/**
+ * Parses the buffered response body for the response transform. JSON bodies are parsed
+ * directly; Server-Sent Event streams (e.g. `"stream": true` on OpenAI-compatible APIs)
+ * are merged into a single completion object so `json.choices[0].message.content` works.
+ */
+function parseResponseBody(rawText: string, headers: Record<string, string> | undefined): any {
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    // Not a single JSON document; fall through to SSE detection.
+  }
+  if (isSseResponse(headers, rawText)) {
+    const aggregated = parseSseResponseBody(rawText);
+    logger.debug('[HTTP Provider]: Parsed Server-Sent Events response', {
+      aggregated: aggregated !== undefined,
+    });
+    return aggregated ?? null;
+  }
+  return null;
 }
 
 function contentTypeIsJson(headers: Record<string, string> | undefined) {
@@ -2676,12 +2698,7 @@ export class HttpProvider implements ApiProvider {
     }
 
     const rawText = data as string;
-    let parsedData;
-    try {
-      parsedData = JSON.parse(rawText);
-    } catch {
-      parsedData = null;
-    }
+    const parsedData = parseResponseBody(rawText, responseHeaders);
 
     // If we used a session endpoint, set the sessionId we used
     // This can be overridden by sessionParser if the server returns a different session
@@ -2887,12 +2904,7 @@ export class HttpProvider implements ApiProvider {
     }
 
     const rawText = data as string;
-    let parsedData;
-    try {
-      parsedData = JSON.parse(rawText);
-    } catch {
-      parsedData = null;
-    }
+    const parsedData = parseResponseBody(rawText, responseHeaders);
     const ret: ProviderResponse = {};
     ret.latencyMs = latencyMs;
     ret.cached = cached;
