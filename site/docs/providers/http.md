@@ -1749,7 +1749,24 @@ Promptfoo offers full support for HTTP targets that stream responses in these fo
 - Evals wait for the full response before scoring, so progressive tokens may not be surfaced.
 - Overall test duration is typically similar to non-streaming requests, so streaming does not provide a performance benefit.
 
-If you need to evaluate a streaming endpoint, you will need to configure the `transformResponse` function to parse and reconstruct the final text. For SSE-style responses, you can accumulate chunks from each `data:` line. The logic for extracting each line and determining when the response is complete may vary based on the event types and semantics used by your specific application/provider.
+For OpenAI-compatible Chat Completions streams (`"stream": true`, `chat.completion.chunk` events), Promptfoo merges the `data:` chunks into a single `chat.completion` object before calling `transformResponse`. The same transform works for streaming and non-streaming targets. Streamed `content`, `reasoning_content`, `reasoning`, and `tool_calls` deltas are concatenated, and `usage` comes from the final chunk. `text` still contains the raw SSE body. Detection uses the `text/event-stream` content type or a body that starts with `data:` lines.
+
+```yaml
+providers:
+  - id: https://integrate.api.nvidia.com/v1/chat/completions
+    config:
+      method: POST
+      headers:
+        Content-Type: application/json
+        Accept: text/event-stream
+      body:
+        model: minimaxai/minimax-m3.1-flash
+        messages: [{ role: user, content: '{{prompt}}' }]
+        stream: true
+      transformResponse: json.choices[0].message.content
+```
+
+For other streaming formats, you will need to configure the `transformResponse` function to parse and reconstruct the final text. For SSE-style responses, you can accumulate chunks from each `data:` line. The logic for extracting each line and determining when the response is complete may vary based on the event types and semantics used by your specific application/provider.
 
 **Example streaming response format:**
 

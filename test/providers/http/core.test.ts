@@ -2512,6 +2512,98 @@ describe('HttpProvider', () => {
     });
   });
 
+  describe('Server-Sent Events (streaming) responses', () => {
+    const streamBody = [
+      { choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] },
+      { choices: [{ index: 0, delta: { reasoning_content: 'Let me think.' } }] },
+      { choices: [{ index: 0, delta: { content: 'Hello' } }] },
+      { choices: [{ index: 0, delta: { content: ' there' }, finish_reason: 'stop' }] },
+    ]
+      .map(
+        (c) => `data: ${JSON.stringify({ object: 'chat.completion.chunk', model: 'm', ...c })}\n\n`,
+      )
+      .join('')
+      .concat('data: [DONE]\n\n');
+
+    const sseResponse = (
+      headers: Record<string, string> = { 'content-type': 'text/event-stream' },
+    ) => ({
+      data: streamBody,
+      status: 200,
+      statusText: 'OK',
+      cached: false,
+      headers,
+    });
+
+    it('lets a non-streaming transform read the merged stream', async () => {
+      const provider = new HttpProvider(mockUrl, {
+        config: {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: { messages: [{ role: 'user', content: '{{prompt}}' }], stream: true },
+          transformResponse: 'json.choices[0].message.content',
+        },
+      });
+      vi.mocked(fetchWithCache).mockResolvedValueOnce(sseResponse());
+
+      const result = await provider.callApi('hi');
+
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('Hello there');
+      expect(result.raw).toBe(streamBody);
+    });
+
+    it('detects SSE from the body when the content-type header is absent', async () => {
+      const provider = new HttpProvider(mockUrl, {
+        config: {
+          method: 'POST',
+          body: { prompt: '{{prompt}}' },
+          transformResponse: (json: any) => json.choices[0].message.reasoning_content,
+        },
+      });
+      vi.mocked(fetchWithCache).mockResolvedValueOnce(sseResponse({}));
+
+      await expect(provider.callApi('hi')).resolves.toMatchObject({ output: 'Let me think.' });
+    });
+
+    it('still passes the raw SSE text to transforms that parse it themselves', async () => {
+      const provider = new HttpProvider(mockUrl, {
+        config: {
+          method: 'POST',
+          body: { prompt: '{{prompt}}' },
+          transformResponse: (_json: any, text: string) =>
+            text
+              .split('\n')
+              .filter((line) => line.startsWith('data: {'))
+              .map((line) => JSON.parse(line.slice(6)).choices[0].delta.content ?? '')
+              .join(''),
+        },
+      });
+      vi.mocked(fetchWithCache).mockResolvedValueOnce(sseResponse());
+
+      await expect(provider.callApi('hi')).resolves.toMatchObject({ output: 'Hello there' });
+    });
+
+    it('merges streams for raw request configs too', async () => {
+      const provider = new HttpProvider('https', {
+        config: {
+          request: dedent`
+            POST /v1/chat/completions HTTP/1.1
+            Host: example.com
+            Content-Type: application/json
+            Accept: text/event-stream
+
+            {"messages": [{"role": "user", "content": "{{prompt}}"}], "stream": true}
+          `,
+          transformResponse: 'json.choices[0].message.content',
+        },
+      });
+      vi.mocked(fetchWithCache).mockResolvedValueOnce(sseResponse());
+
+      await expect(provider.callApi('hi')).resolves.toMatchObject({ output: 'Hello there' });
+    });
+  });
+
   describe('deprecated responseParser handling', () => {
     it('should use responseParser when transformResponse is not set', async () => {
       const provider = new HttpProvider(mockUrl, {
